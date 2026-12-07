@@ -14,13 +14,13 @@
     "utilities",
     "framework-agnostic"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dtechwebworks/dewix.git"
+  },
   "homepage": "https://github.com/dtechwebworks/dewix#readme",
   "bugs": {
     "url": "https://github.com/dtechwebworks/dewix/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/dtechwebworks/dewix.git"
   },
   "license": "MIT",
   "author": "Dtech Webworks",
