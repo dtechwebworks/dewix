@@ -563,4 +563,72 @@ describe("theme", () => {
     expect(prevTheme.tokens.colors.primary).toBe("#1d4ed8");
     expect(nextTheme.tokens.colors.primary).toBe("#0f766e");
   });
+
+  it("supports canonical getThemeValue, setThemeValue, and updateTheme and keeps deprecated aliases equivalent", () => {
+    const manager = createThemeManager({ initialTheme: "light" });
+    const listener = vi.fn();
+    const unsub = manager.subscribe(listener);
+
+    // 1. getThemeValue returns cloned typed values and undefined for missing paths
+    const primary = manager.getThemeValue<string>("colors.primary");
+    expect(primary).toBe(lightTheme.tokens.colors.primary);
+    expect(manager.getToken<string>("colors.primary")).toBe(primary);
+    expect(manager.getThemeValue("colors.doesNotExist")).toBeUndefined();
+
+    const colorsSnapshot = manager.getThemeValue<{ primary: string }>("colors");
+    expect(colorsSnapshot?.primary).toBe(lightTheme.tokens.colors.primary);
+    if (colorsSnapshot) {
+      colorsSnapshot.primary = "#000000";
+    }
+    expect(manager.getThemeValue<string>("colors.primary")).toBe(
+      lightTheme.tokens.colors.primary
+    );
+
+    // 2. setThemeValue updates value, notifies subscribers, syncs registry, and matches setToken
+    const afterSet = manager.setThemeValue("colors.primary", "#2563eb");
+    expect(afterSet.tokens.colors.primary).toBe("#2563eb");
+    expect(manager.getThemeValue<string>("colors.primary")).toBe("#2563eb");
+    expect(manager.getToken<string>("colors.primary")).toBe("#2563eb");
+    expect(manager.getTheme("light")?.tokens.colors.primary).toBe("#2563eb");
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Deprecated setToken delegates to the same behavior
+    manager.setToken("colors.accent", "#f59e0b");
+    expect(manager.getThemeValue<string>("colors.accent")).toBe("#f59e0b");
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // 3. updateTheme deep-merges patch, notifies subscribers, and matches updateTokens
+    const afterUpdate = manager.updateTheme({
+      colors: { secondary: "#64748b" },
+      spacing: { lg: 32 },
+      shadows: { sm: { opacity: 0.25 } }
+    });
+    expect(afterUpdate.tokens.colors.secondary).toBe("#64748b");
+    expect(afterUpdate.tokens.colors.primary).toBe("#2563eb");
+    expect(afterUpdate.tokens.spacing.lg).toBe(32);
+    expect(afterUpdate.tokens.shadows.sm.opacity).toBe(0.25);
+    expect(afterUpdate.tokens.shadows.sm.blurRadius).toBe(
+      lightTheme.tokens.shadows.sm.blurRadius
+    );
+    expect(manager.getThemeValue<number>("spacing.lg")).toBe(32);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    // Deprecated updateTokens delegates to the same behavior
+    manager.updateTokens({ spacing: { xl: 48 } });
+    expect(manager.getThemeValue<number>("spacing.xl")).toBe(48);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    // 4. Validation on canonical methods matches deprecated aliases
+    expect(() => manager.setThemeValue("", "#fff")).toThrow(/non-empty string/);
+    expect(() => manager.setThemeValue("colors.__proto__", "x")).toThrow(
+      /Unsafe token key/
+    );
+    expect(() => manager.setThemeValue("spacing.md", "16px")).toThrow(TypeError);
+    expect(() =>
+      manager.updateTheme({ unknownGroup: {} } as Record<string, unknown>)
+    ).toThrow(/Unknown theme token group/);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    unsub();
+  });
 });

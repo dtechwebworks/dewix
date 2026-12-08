@@ -265,9 +265,9 @@ manager.set("dark");
 manager.toggle(); // switches between light and dark modes
 manager.set("brand");
 
-// Update individual or nested tokens immutably and notify subscribers
-manager.setToken("colors.primary", "#6d28d9");
-manager.updateTokens({
+// Update individual or nested theme values immutably and notify subscribers
+manager.setThemeValue("colors.primary", "#6d28d9");
+manager.updateTheme({
   colors: { accent: "#10b981" },
   spacing: { md: 20 }
 });
@@ -275,13 +275,15 @@ manager.updateTokens({
 // Inspect active and registered themes
 console.log(manager.get().mode, manager.getName(), manager.list());
 console.log(manager.has("midnight"), manager.getTheme("midnight")?.mode);
-console.log(manager.getToken<string>("colors.primary"));
+console.log(manager.getThemeValue<string>("colors.primary"));
 console.log(formatShadowCss(darkTheme.tokens.shadows.sm));
 
 // Remove an inactive theme and clean up listener
 manager.unregister("midnight");
 unsubscribe();
 ```
+
+> **Note:** `getToken()`, `setToken()`, and `updateTokens()` remain available as `@deprecated` aliases that delegate to `getThemeValue()`, `setThemeValue()`, and `updateTheme()`.
 
 ### Internationalization (`dewixjs/i18n`)
 

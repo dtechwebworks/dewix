@@ -302,6 +302,100 @@ export function createThemeManager(
     return deepClone(activeTheme);
   };
 
+  const getThemeValue = <T = unknown>(path: string): T | undefined => {
+    const value = getPath<T>(
+      activeTheme.tokens as unknown as Record<string, unknown>,
+      path
+    );
+    return value === undefined ? undefined : deepClone(value);
+  };
+
+  const setThemeValue = (path: string, value: unknown): ThemeDefinition => {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      throw new Error("Token path must be a non-empty string");
+    }
+    if (value === undefined) {
+      throw new TypeError("Token value must not be undefined");
+    }
+
+    const segments = path.split(".");
+    for (const segment of segments) {
+      if (segment.length === 0 || segment !== segment.trim()) {
+        throw new Error(`Invalid token path "${path}"`);
+      }
+      if (UNSAFE_THEME_KEYS.has(segment)) {
+        throw new Error(`Unsafe token key "${segment}" is not allowed`);
+      }
+    }
+
+    const rootGroup = segments[0]!;
+    if (!ROOT_TOKEN_GROUPS.has(rootGroup)) {
+      throw new Error(`Unknown theme token group "${rootGroup}"`);
+    }
+
+    assertNoUnsafeKeys(value);
+
+    const candidateTokens = deepClone(activeTheme.tokens) as unknown as Record<
+      string,
+      unknown
+    >;
+    let cursor: Record<string, unknown> = candidateTokens;
+
+    for (let i = 0; i < segments.length - 1; i++) {
+      const segment = segments[i]!;
+      const nextVal = cursor[segment];
+      if (!isPlainObject(nextVal)) {
+        throw new Error(
+          `Cannot traverse non-object token at "${segments.slice(0, i + 1).join(".")}"`
+        );
+      }
+      cursor = nextVal;
+    }
+
+    const leafKey = segments[segments.length - 1]!;
+    cursor[leafKey] = deepClone(value);
+    validateThemeTokens(candidateTokens);
+
+    const prev = activeTheme;
+    const nextTheme: ThemeDefinition = {
+      ...deepClone(activeTheme),
+      tokens: candidateTokens as unknown as ThemeTokens
+    };
+    activeTheme = nextTheme;
+    registry.set(nextTheme.name, deepClone(nextTheme));
+    notify(nextTheme, prev);
+    return deepClone(activeTheme);
+  };
+
+  const updateTheme = (patch: DeepPartial<ThemeTokens>): ThemeDefinition => {
+    if (!isPlainObject(patch)) {
+      throw new TypeError("Theme token patch must be a plain object");
+    }
+    assertNoUnsafeKeys(patch);
+
+    for (const key of Object.keys(patch)) {
+      if (!ROOT_TOKEN_GROUPS.has(key)) {
+        throw new Error(`Unknown theme token group "${key}"`);
+      }
+    }
+
+    const candidateTokens = deepMerge(
+      activeTheme.tokens as unknown as Record<string, unknown>,
+      patch as Record<string, unknown>
+    );
+    validateThemeTokens(candidateTokens);
+
+    const prev = activeTheme;
+    const nextTheme: ThemeDefinition = {
+      ...deepClone(activeTheme),
+      tokens: candidateTokens as unknown as ThemeTokens
+    };
+    activeTheme = nextTheme;
+    registry.set(nextTheme.name, deepClone(nextTheme));
+    notify(nextTheme, prev);
+    return deepClone(activeTheme);
+  };
+
   return {
     get(): ThemeDefinition {
       return deepClone(activeTheme);
@@ -360,98 +454,23 @@ export function createThemeManager(
       return found ? deepClone(found) : undefined;
     },
 
+    getThemeValue,
+    setThemeValue,
+    updateTheme,
+
+    /** @deprecated Use `getThemeValue()` instead. */
     getToken<T = unknown>(path: string): T | undefined {
-      const value = getPath<T>(
-        activeTheme.tokens as unknown as Record<string, unknown>,
-        path
-      );
-      return value === undefined ? undefined : deepClone(value);
+      return getThemeValue<T>(path);
     },
 
+    /** @deprecated Use `setThemeValue()` instead. */
     setToken(path: string, value: unknown): ThemeDefinition {
-      if (typeof path !== "string" || path.trim().length === 0) {
-        throw new Error("Token path must be a non-empty string");
-      }
-      if (value === undefined) {
-        throw new TypeError("Token value must not be undefined");
-      }
-
-      const segments = path.split(".");
-      for (const segment of segments) {
-        if (segment.length === 0 || segment !== segment.trim()) {
-          throw new Error(`Invalid token path "${path}"`);
-        }
-        if (UNSAFE_THEME_KEYS.has(segment)) {
-          throw new Error(`Unsafe token key "${segment}" is not allowed`);
-        }
-      }
-
-      const rootGroup = segments[0]!;
-      if (!ROOT_TOKEN_GROUPS.has(rootGroup)) {
-        throw new Error(`Unknown theme token group "${rootGroup}"`);
-      }
-
-      assertNoUnsafeKeys(value);
-
-      const candidateTokens = deepClone(activeTheme.tokens) as unknown as Record<
-        string,
-        unknown
-      >;
-      let cursor: Record<string, unknown> = candidateTokens;
-
-      for (let i = 0; i < segments.length - 1; i++) {
-        const segment = segments[i]!;
-        const nextVal = cursor[segment];
-        if (!isPlainObject(nextVal)) {
-          throw new Error(
-            `Cannot traverse non-object token at "${segments.slice(0, i + 1).join(".")}"`
-          );
-        }
-        cursor = nextVal;
-      }
-
-      const leafKey = segments[segments.length - 1]!;
-      cursor[leafKey] = deepClone(value);
-      validateThemeTokens(candidateTokens);
-
-      const prev = activeTheme;
-      const nextTheme: ThemeDefinition = {
-        ...deepClone(activeTheme),
-        tokens: candidateTokens as unknown as ThemeTokens
-      };
-      activeTheme = nextTheme;
-      registry.set(nextTheme.name, deepClone(nextTheme));
-      notify(nextTheme, prev);
-      return deepClone(activeTheme);
+      return setThemeValue(path, value);
     },
 
+    /** @deprecated Use `updateTheme()` instead. */
     updateTokens(patch: DeepPartial<ThemeTokens>): ThemeDefinition {
-      if (!isPlainObject(patch)) {
-        throw new TypeError("Theme token patch must be a plain object");
-      }
-      assertNoUnsafeKeys(patch);
-
-      for (const key of Object.keys(patch)) {
-        if (!ROOT_TOKEN_GROUPS.has(key)) {
-          throw new Error(`Unknown theme token group "${key}"`);
-        }
-      }
-
-      const candidateTokens = deepMerge(
-        activeTheme.tokens as unknown as Record<string, unknown>,
-        patch as Record<string, unknown>
-      );
-      validateThemeTokens(candidateTokens);
-
-      const prev = activeTheme;
-      const nextTheme: ThemeDefinition = {
-        ...deepClone(activeTheme),
-        tokens: candidateTokens as unknown as ThemeTokens
-      };
-      activeTheme = nextTheme;
-      registry.set(nextTheme.name, deepClone(nextTheme));
-      notify(nextTheme, prev);
-      return deepClone(activeTheme);
+      return updateTheme(patch);
     },
 
     subscribe(listener: ThemeListener): () => void {

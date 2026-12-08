@@ -143,8 +143,14 @@ export interface ThemeManager {
   has: (name: string) => boolean;
   list: () => string[];
   getTheme: (name: string) => ThemeDefinition | undefined;
+  getThemeValue: <T = unknown>(path: string) => T | undefined;
+  setThemeValue: (path: string, value: unknown) => ThemeDefinition;
+  updateTheme: (patch: DeepPartial<ThemeTokens>) => ThemeDefinition;
+  /** @deprecated Use `getThemeValue()` instead. */
   getToken: <T = unknown>(path: string) => T | undefined;
+  /** @deprecated Use `setThemeValue()` instead. */
   setToken: (path: string, value: unknown) => ThemeDefinition;
+  /** @deprecated Use `updateTheme()` instead. */
   updateTokens: (patch: DeepPartial<ThemeTokens>) => ThemeDefinition;
   subscribe: (listener: ThemeListener) => () => void;
 }
