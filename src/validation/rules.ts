@@ -1,10 +1,21 @@
-import { isBlank, isFiniteNumber, isNil, isString } from "../utils/index.js";
+import {
+  isBlank,
+  isFiniteNumber,
+  isNil,
+  isPlainObject,
+  isString
+} from "../utils/index.js";
 import type { ValidationContext, ValidationError, ValidationRule } from "./types.js";
 
-const EMAIL_REGEX =
-  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+const LOCAL_ATOM = "[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+";
+const EMAIL_REGEX = new RegExp(
+  `^${LOCAL_ATOM}(?:\\.${LOCAL_ATOM})*@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`
+);
 
-function isEmptyInput(value: unknown): boolean {
+const MAX_EMAIL_LENGTH = 254;
+const MAX_EMAIL_LOCAL_LENGTH = 64;
+
+function isRequiredEmpty(value: unknown): boolean {
   if (isNil(value)) {
     return true;
   }
@@ -17,21 +28,41 @@ function isEmptyInput(value: unknown): boolean {
   return false;
 }
 
+function isOptionalEmpty(value: unknown): boolean {
+  return isNil(value) || value === "";
+}
+
 function makeError(
   code: string,
   message: string,
   context?: ValidationContext
 ): ValidationError {
-  return context?.field ? { code, message, field: context.field } : { code, message };
+  return context?.field !== undefined
+    ? { code, message, field: context.field }
+    : { code, message };
 }
 
 export function isValidEmail(value: unknown): boolean {
-  return typeof value === "string" && EMAIL_REGEX.test(value.trim());
+  if (typeof value !== "string") {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_EMAIL_LENGTH) {
+    return false;
+  }
+  const atIndex = trimmed.indexOf("@");
+  if (atIndex <= 0 || atIndex > MAX_EMAIL_LOCAL_LENGTH) {
+    return false;
+  }
+  return EMAIL_REGEX.test(trimmed);
 }
 
 export function required(message = "This field is required"): ValidationRule {
+  if (typeof message !== "string") {
+    throw new TypeError("message must be a string");
+  }
   return (value, context) => {
-    if (isEmptyInput(value)) {
+    if (isRequiredEmpty(value)) {
       return makeError("REQUIRED", message, context);
     }
     return null;
@@ -41,8 +72,11 @@ export function required(message = "This field is required"): ValidationRule {
 export function email(
   message = "Please enter a valid email address"
 ): ValidationRule {
+  if (typeof message !== "string") {
+    throw new TypeError("message must be a string");
+  }
   return (value, context) => {
-    if (isEmptyInput(value)) {
+    if (isOptionalEmpty(value)) {
       return null;
     }
     if (!isValidEmail(value)) {
@@ -64,14 +98,47 @@ function assertValidLengthBound(
   name: "minLength" | "maxLength",
   value: number | undefined
 ): void {
-  if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== "number") {
+    throw new TypeError(`${name} must be a non-negative finite number`);
+  }
+  if (!Number.isFinite(value) || value < 0) {
     throw new RangeError(`${name} must be a non-negative finite number`);
   }
 }
 
 export function stringRule(options: StringRuleOptions = {}): ValidationRule {
+  if (!isPlainObject(options as unknown)) {
+    throw new TypeError("stringRule options must be a plain object");
+  }
   assertValidLengthBound("minLength", options.minLength);
   assertValidLengthBound("maxLength", options.maxLength);
+  if (
+    options.minLength !== undefined &&
+    options.maxLength !== undefined &&
+    options.minLength > options.maxLength
+  ) {
+    throw new RangeError("minLength must be less than or equal to maxLength");
+  }
+  if (options.pattern !== undefined && !(options.pattern instanceof RegExp)) {
+    throw new TypeError("pattern must be a RegExp");
+  }
+  if (options.trim !== undefined && typeof options.trim !== "boolean") {
+    throw new TypeError("trim must be a boolean");
+  }
+  if (options.message !== undefined && typeof options.message !== "string") {
+    throw new TypeError("message must be a string");
+  }
+
+  const {
+    minLength: minLen,
+    maxLength: maxLen,
+    pattern: patternRegex,
+    trim: shouldTrim = false,
+    message: customMessage
+  } = options;
 
   return (value, context) => {
     if (isNil(value)) {
@@ -80,46 +147,44 @@ export function stringRule(options: StringRuleOptions = {}): ValidationRule {
     if (!isString(value)) {
       return makeError(
         "STRING_TYPE",
-        options.message ?? "Value must be a string",
+        customMessage ?? "Value must be a string",
         context
       );
     }
 
-    const candidate = options.trim ? value.trim() : value;
-    if (candidate.length === 0 && options.minLength === undefined) {
+    const candidate = shouldTrim ? value.trim() : value;
+    if (candidate.length === 0 && minLen === undefined) {
       return null;
     }
 
-    if (
-      options.minLength !== undefined &&
-      candidate.length < options.minLength
-    ) {
+    if (minLen !== undefined && candidate.length < minLen) {
       return makeError(
         "MIN_LENGTH",
-        options.message ??
-          `Must be at least ${options.minLength} character(s)`,
+        customMessage ?? `Must be at least ${minLen} character(s)`,
         context
       );
     }
 
-    if (
-      options.maxLength !== undefined &&
-      candidate.length > options.maxLength
-    ) {
+    if (maxLen !== undefined && candidate.length > maxLen) {
       return makeError(
         "MAX_LENGTH",
-        options.message ??
-          `Must be at most ${options.maxLength} character(s)`,
+        customMessage ?? `Must be at most ${maxLen} character(s)`,
         context
       );
     }
 
-    if (options.pattern && !options.pattern.test(candidate)) {
-      return makeError(
-        "PATTERN",
-        options.message ?? "Value does not match the required format",
-        context
-      );
+    if (patternRegex) {
+      const matcher =
+        patternRegex.global || patternRegex.sticky
+          ? new RegExp(patternRegex.source, patternRegex.flags)
+          : patternRegex;
+      if (!matcher.test(candidate)) {
+        return makeError(
+          "PATTERN",
+          customMessage ?? "Value does not match the required format",
+          context
+        );
+      }
     }
 
     return null;
@@ -133,39 +198,80 @@ export interface NumberRuleOptions {
   message?: string;
 }
 
+function assertValidNumericBound(
+  name: "min" | "max",
+  value: number | undefined
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== "number") {
+    throw new TypeError(`${name} must be a finite number`);
+  }
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`${name} must be a finite number`);
+  }
+}
+
 export function numberRule(options: NumberRuleOptions = {}): ValidationRule {
+  if (!isPlainObject(options as unknown)) {
+    throw new TypeError("numberRule options must be a plain object");
+  }
+  assertValidNumericBound("min", options.min);
+  assertValidNumericBound("max", options.max);
+  if (
+    options.min !== undefined &&
+    options.max !== undefined &&
+    options.min > options.max
+  ) {
+    throw new RangeError("min must be less than or equal to max");
+  }
+  if (options.integer !== undefined && typeof options.integer !== "boolean") {
+    throw new TypeError("integer must be a boolean");
+  }
+  if (options.message !== undefined && typeof options.message !== "string") {
+    throw new TypeError("message must be a string");
+  }
+
+  const {
+    min: minVal,
+    max: maxVal,
+    integer: requireInteger = false,
+    message: customMessage
+  } = options;
+
   return (value, context) => {
-    if (isNil(value) || value === "") {
+    if (isOptionalEmpty(value)) {
       return null;
     }
     if (!isFiniteNumber(value)) {
       return makeError(
         "NUMBER_TYPE",
-        options.message ?? "Value must be a valid finite number",
+        customMessage ?? "Value must be a valid finite number",
         context
       );
     }
 
-    if (options.integer && !Number.isInteger(value)) {
+    if (requireInteger && !Number.isInteger(value)) {
       return makeError(
         "INTEGER",
-        options.message ?? "Value must be an integer",
+        customMessage ?? "Value must be an integer",
         context
       );
     }
 
-    if (options.min !== undefined && value < options.min) {
+    if (minVal !== undefined && value < minVal) {
       return makeError(
         "MIN_VALUE",
-        options.message ?? `Value must be at least ${options.min}`,
+        customMessage ?? `Value must be at least ${minVal}`,
         context
       );
     }
 
-    if (options.max !== undefined && value > options.max) {
+    if (maxVal !== undefined && value > maxVal) {
       return makeError(
         "MAX_VALUE",
-        options.message ?? `Value must be at most ${options.max}`,
+        customMessage ?? `Value must be at most ${maxVal}`,
         context
       );
     }
@@ -183,6 +289,9 @@ export function maxLength(length: number, message?: string): ValidationRule {
 }
 
 export function pattern(regex: RegExp, message?: string): ValidationRule {
+  if (!(regex instanceof RegExp)) {
+    throw new TypeError("pattern must be a RegExp");
+  }
   return stringRule({ pattern: regex, message });
 }
 
@@ -194,18 +303,36 @@ export function max(maxValue: number, message?: string): ValidationRule {
   return numberRule({ max: maxValue, message });
 }
 
-export function oneOf<T>(
+function formatAllowedValue(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+export function oneOf<T = unknown>(
   allowed: readonly T[],
   message?: string
 ): ValidationRule {
+  if (!Array.isArray(allowed as unknown)) {
+    throw new TypeError("allowed must be an array");
+  }
+  if (message !== undefined && typeof message !== "string") {
+    throw new TypeError("message must be a string");
+  }
+
+  const allowedSnapshot = allowed.slice();
+
   return (value, context) => {
-    if (isEmptyInput(value)) {
+    if (isOptionalEmpty(value)) {
       return null;
     }
-    if (!allowed.includes(value as T)) {
+    if (!allowedSnapshot.includes(value as T)) {
       return makeError(
         "ONE_OF",
-        message ?? `Value must be one of: ${allowed.join(", ")}`,
+        message ??
+          `Value must be one of: ${allowedSnapshot.map(formatAllowedValue).join(", ")}`,
         context
       );
     }
@@ -218,6 +345,16 @@ export function custom<T = unknown>(
   message = "Validation failed",
   code = "CUSTOM"
 ): ValidationRule<T> {
+  if (typeof predicate !== "function") {
+    throw new TypeError("predicate must be a function");
+  }
+  if (typeof message !== "string") {
+    throw new TypeError("message must be a string");
+  }
+  if (typeof code !== "string" || code.trim().length === 0) {
+    throw new TypeError("code must be a non-empty string");
+  }
+
   return (value, context) => {
     if (!predicate(value, context)) {
       return makeError(code, message, context);

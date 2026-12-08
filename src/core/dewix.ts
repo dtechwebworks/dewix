@@ -4,6 +4,10 @@ import { createI18n } from "../i18n/index.js";
 import type { I18nManager, TranslationDictionaries } from "../i18n/index.js";
 import { createThemeManager } from "../theme/index.js";
 import type { ThemeDefinition, ThemeManager } from "../theme/index.js";
+import {
+  assertValidThemeDefinition,
+  assertValidThemeName
+} from "../theme/validators.js";
 import { isPlainObject } from "../utils/index.js";
 import { DEFAULT_CONFIG, createConfigManager } from "./config/index.js";
 import type {
@@ -65,11 +69,18 @@ export function createDewix<TEvents extends EventMap = Record<string, never>>(
   const extraThemes = themes ? [...themes] : [];
   let resolvedThemeName: string | undefined;
 
-  if (typeof themeOption === "string") {
-    resolvedThemeName = themeOption;
-  } else if (themeOption && typeof themeOption === "object") {
-    extraThemes.push(themeOption);
-    resolvedThemeName = themeOption.name;
+  if (themeOption !== undefined) {
+    if (typeof themeOption === "string") {
+      resolvedThemeName = assertValidThemeName(themeOption);
+    } else if (typeof themeOption === "object" && themeOption !== null) {
+      const validatedTheme = assertValidThemeDefinition(themeOption);
+      extraThemes.push(validatedTheme);
+      resolvedThemeName = validatedTheme.name;
+    } else {
+      throw new TypeError(
+        "Theme option must be a theme name string or ThemeDefinition object"
+      );
+    }
   }
 
   const configInput: DewixConfigInput<DewixConfig> =
@@ -81,11 +92,9 @@ export function createDewix<TEvents extends EventMap = Record<string, never>>(
     next: DewixConfig,
     themeManager?: ThemeManager
   ): void => {
-    if (typeof next.theme !== "string" || next.theme.trim().length === 0) {
-      throw new Error("Theme must be a non-empty string");
-    }
-    if (themeManager && !themeManager.has(next.theme)) {
-      throw new Error(`Theme "${next.theme}" is not registered`);
+    const normalizedTheme = assertValidThemeName(next.theme);
+    if (themeManager && !themeManager.has(normalizedTheme)) {
+      throw new Error(`Theme "${normalizedTheme}" is not registered`);
     }
     if (typeof next.locale !== "string" || next.locale.trim().length === 0) {
       throw new Error("Locale must be a non-empty string");

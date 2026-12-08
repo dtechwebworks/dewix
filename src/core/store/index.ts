@@ -79,26 +79,35 @@ export function createStore<TState>(
   initialState: TState,
   options: StoreOptions<TState> = {}
 ): Store<TState> {
+  if (!isPlainObject(options)) {
+    throw new TypeError("Store options must be a plain object");
+  }
+  const customEqualityFn = (options as StoreOptions<TState>).equalityFn;
+  const storeName = (options as StoreOptions<TState>).name;
   if (
-    options.equalityFn !== undefined &&
-    typeof options.equalityFn !== "function"
+    customEqualityFn !== undefined &&
+    typeof customEqualityFn !== "function"
   ) {
     throw new TypeError("Store equalityFn must be a function");
+  }
+  if (storeName !== undefined && typeof storeName !== "string") {
+    throw new TypeError("Store name must be a string");
   }
   const initialSnapshot = deepClone(initialState);
   let state: TState = deepClone(initialState);
   const listeners = new Set<StoreListener<TState>>();
-  const isEqual = options.equalityFn ?? Object.is;
+  const isEqual = customEqualityFn ?? Object.is;
 
   const commit = (nextState: TState): TState => {
-    const prevState = state;
-    if (isEqual(nextState, prevState)) {
+    const prevSnapshot = state;
+    const nextSnapshot = nextState;
+    if (isEqual(nextSnapshot, prevSnapshot)) {
       return state;
     }
-    state = nextState;
+    state = nextSnapshot;
     for (const listener of Array.from(listeners)) {
       if (listeners.has(listener)) {
-        listener(state, prevState);
+        listener(nextSnapshot, prevSnapshot);
       }
     }
     return state;
@@ -115,7 +124,7 @@ export function createStore<TState>(
   };
 
   return {
-    name: options.name,
+    name: storeName,
 
     getState(): TState {
       return state;
@@ -127,17 +136,20 @@ export function createStore<TState>(
           ? (updater as (prev: TState) => TState | Partial<TState>)(state)
           : updater;
 
-      let nextState: TState;
-      if (!replace && isPlainObject(state) && isPlainObject(resolved)) {
-        nextState = {
+      if (!replace && isPlainObject(state)) {
+        if (!isPlainObject(resolved)) {
+          throw new TypeError(
+            "Partial state update for an object store must be a plain object unless replace=true"
+          );
+        }
+        const nextState = {
           ...(state as Record<string, unknown>),
           ...(resolved as Record<string, unknown>)
         } as TState;
-      } else {
-        nextState = resolved as TState;
+        return commit(nextState);
       }
 
-      return commit(nextState);
+      return commit(resolved as TState);
     },
 
     replaceState(nextState: TState): TState {
@@ -174,8 +186,8 @@ export function createStore<TState>(
     reset(): TState {
       const next = deepClone(initialSnapshot);
       if (
-        options.equalityFn
-          ? options.equalityFn(next, state)
+        customEqualityFn
+          ? customEqualityFn(next, state)
           : areStoreValuesEqual(next, state)
       ) {
         return state;

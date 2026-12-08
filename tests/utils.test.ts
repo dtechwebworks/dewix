@@ -278,4 +278,213 @@ describe("utils/function", () => {
       vi.useRealTimers();
     }
   });
+
+  it("handles unsafe keys in groupBy without prototype mutation or item loss", () => {
+    const items = [
+      { id: 1, tag: "__proto__" },
+      { id: 2, tag: "__proto__" },
+      { id: 3, tag: "constructor" },
+      { id: 4, tag: "toString" },
+      { id: 5, tag: "normal" }
+    ];
+
+    const grouped = groupBy(items, (item) => item.tag);
+
+    expect(Object.getPrototypeOf(grouped)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).id).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(grouped, "__proto__")?.value).toEqual([
+      { id: 1, tag: "__proto__" },
+      { id: 2, tag: "__proto__" }
+    ]);
+    expect(grouped.constructor).toEqual([{ id: 3, tag: "constructor" }]);
+    expect(grouped.toString).toEqual([{ id: 4, tag: "toString" }]);
+    expect(grouped.normal).toEqual([{ id: 5, tag: "normal" }]);
+  });
+
+  it("deepMerge validates inputs, handles cycles and DAGs, and blocks unsafe keys", () => {
+    expect(() => deepMerge(null as unknown as Record<string, unknown>, {})).toThrow(
+      TypeError
+    );
+    expect(() => deepMerge([] as unknown as Record<string, unknown>, {})).toThrow(
+      TypeError
+    );
+    expect(() => deepMerge({}, null as unknown as Record<string, unknown>)).toThrow(
+      TypeError
+    );
+    expect(() =>
+      deepMerge({}, new Date() as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+
+    const multi = deepMerge(
+      { a: 1, nested: { x: 1, list: [1, 2] } } as Record<string, unknown>,
+      undefined,
+      { nested: { y: 2, list: [3] } },
+      { b: 4, nested: { z: 3 } }
+    );
+    expect(multi).toEqual({
+      a: 1,
+      b: 4,
+      nested: { x: 1, y: 2, z: 3, list: [3] }
+    });
+
+    const targetCycle: Record<string, unknown> = { a: 1 };
+    targetCycle.self = targetCycle;
+    const sourceCycle: Record<string, unknown> = { b: 2 };
+    sourceCycle.self = sourceCycle;
+
+    const mergedCycles = deepMerge(targetCycle, sourceCycle);
+    expect(mergedCycles.a).toBe(1);
+    expect(mergedCycles.b).toBe(2);
+    expect(mergedCycles.self).toBe(mergedCycles);
+
+    const onlySourceCycle: Record<string, unknown> = { count: 10 };
+    onlySourceCycle.self = onlySourceCycle;
+    const mergedFromAcyclic = deepMerge({ self: { self: { base: true } } }, onlySourceCycle);
+    const firstNested = mergedFromAcyclic.self as Record<string, unknown>;
+    const secondNested = firstNested.self as Record<string, unknown>;
+    expect(firstNested.count).toBe(10);
+    expect(secondNested.base).toBe(true);
+    expect((secondNested.self as Record<string, unknown>).count).toBe(10);
+
+    const shared = { base: true };
+    const dagTarget = { left: shared, right: shared };
+    const mergedDag = deepMerge(dagTarget, { left: { flag: 1 }, right: { flag: 2 } });
+    expect(mergedDag.left).toEqual({ base: true, flag: 1 });
+    expect(mergedDag.right).toEqual({ base: true, flag: 2 });
+
+    const unsafeSource = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"safe":true}'
+    ) as Record<string, unknown>;
+    const mergedSafe = deepMerge({ a: 1 }, unsafeSource);
+    expect(mergedSafe).toEqual({ a: 1, safe: true });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("pick, omit, and mapValues handle unsafe keys, null-prototype objects, and invalid inputs", () => {
+    const nullProto = Object.create(null) as Record<string, number>;
+    nullProto.a = 1;
+    nullProto.b = 2;
+
+    expect(pick(nullProto, ["a"])).toEqual({ a: 1 });
+    expect(omit(nullProto, ["a"])).toEqual({ b: 2 });
+    expect(mapValues(nullProto, (v) => v * 10)).toEqual({ a: 10, b: 20 });
+
+    const withUnsafe = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","ok":42}'
+    ) as Record<string, unknown>;
+
+    expect(pick(withUnsafe, ["__proto__", "constructor", "prototype", "ok"])).toEqual({
+      ok: 42
+    });
+    expect(omit(withUnsafe, [])).toEqual({ ok: 42 });
+    expect(mapValues(withUnsafe, (v) => String(v))).toEqual({ ok: "42" });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    expect(() => pick(null as unknown as Record<string, unknown>, [])).toThrow(TypeError);
+    expect(() => pick({ a: 1 }, null as unknown as Array<"a">)).toThrow(TypeError);
+    expect(() => omit(undefined as unknown as Record<string, unknown>, [])).toThrow(TypeError);
+    expect(() => omit({ a: 1 }, "a" as unknown as Array<"a">)).toThrow(TypeError);
+    expect(() => mapValues(null as unknown as Record<string, unknown>, (v) => v)).toThrow(
+      TypeError
+    );
+    expect(() => mapValues({}, null as unknown as (v: unknown) => unknown)).toThrow(
+      TypeError
+    );
+  });
+
+  it("handles acronyms, punctuation, truncate boundaries, Unicode slugs, and string validation", () => {
+    expect(camelCase("XMLParser")).toBe("xmlParser");
+    expect(kebabCase("XMLParser")).toBe("xml-parser");
+    expect(snakeCase("XMLParser")).toBe("xml_parser");
+
+    expect(camelCase("getHTTPResponse")).toBe("getHttpResponse");
+    expect(kebabCase("getHTTPResponse")).toBe("get-http-response");
+    expect(snakeCase("getHTTPResponse")).toBe("get_http_response");
+
+    expect(camelCase("foo.bar/baz")).toBe("fooBarBaz");
+    expect(kebabCase("foo.bar/baz")).toBe("foo-bar-baz");
+    expect(snakeCase("foo.bar/baz")).toBe("foo_bar_baz");
+
+    expect(truncate("abcdef", 0)).toBe("");
+    expect(truncate("abcdef", 2)).toBe("..");
+    expect(truncate("abcdef", 3)).toBe("...");
+    expect(truncate("abcdef", 4, "!")).toBe("abc!");
+    expect(truncate("abc", 3)).toBe("abc");
+
+    expect(slugify("Café Crème")).toBe("cafe-creme");
+
+    expect(() => capitalize(null as unknown as string)).toThrow(TypeError);
+    expect(() => camelCase(123 as unknown as string)).toThrow(TypeError);
+    expect(() => kebabCase(undefined as unknown as string)).toThrow(TypeError);
+    expect(() => snakeCase({} as unknown as string)).toThrow(TypeError);
+    expect(() => truncate(null as unknown as string, 5)).toThrow(TypeError);
+    expect(() => truncate("hello", 3, null as unknown as string)).toThrow(TypeError);
+    expect(() => slugify(null as unknown as string)).toThrow(TypeError);
+    expect(() => isBlank(null as unknown as string)).toThrow(TypeError);
+  });
+
+  it("validates array utility inputs", () => {
+    expect(() => unique(null as unknown as unknown[])).toThrow(TypeError);
+    expect(() => uniqueBy(null as unknown as unknown[], (x) => x)).toThrow(TypeError);
+    expect(() => uniqueBy([], null as unknown as (x: unknown) => unknown)).toThrow(TypeError);
+    expect(() => groupBy(null as unknown as unknown[], (x) => String(x))).toThrow(TypeError);
+    expect(() => groupBy([], null as unknown as (x: unknown) => string)).toThrow(TypeError);
+    expect(() => compact(undefined as unknown as unknown[])).toThrow(TypeError);
+    expect(() => flatten("abc" as unknown as unknown[])).toThrow(TypeError);
+    expect(() => partition(null as unknown as unknown[], () => true)).toThrow(TypeError);
+    expect(() => partition([], null as unknown as (x: unknown) => boolean)).toThrow(
+      TypeError
+    );
+  });
+
+  it("deepClone preserves RegExp.lastIndex", () => {
+    const regex = /abc/g;
+    regex.lastIndex = 4;
+    const cloned = deepClone(regex);
+    expect(cloned).not.toBe(regex);
+    expect(cloned.source).toBe("abc");
+    expect(cloned.flags).toBe("g");
+    expect(cloned.lastIndex).toBe(4);
+  });
+
+  it("debounce and throttle preserve this-binding context", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+
+      const debouncedTarget = {
+        total: 0,
+        add: debounce(function (this: { total: number }, amount: number) {
+          this.total += amount;
+        }, 50)
+      };
+
+      debouncedTarget.add(5);
+      vi.advanceTimersByTime(50);
+      expect(debouncedTarget.total).toBe(5);
+
+      debouncedTarget.add(3);
+      debouncedTarget.add.flush();
+      expect(debouncedTarget.total).toBe(8);
+
+      const throttledTarget = {
+        calls: [] as number[],
+        record: throttle(
+          function (this: { calls: number[] }, value: number) {
+            this.calls.push(value);
+          },
+          100,
+          { leading: true, trailing: true }
+        )
+      };
+
+      throttledTarget.record(1);
+      throttledTarget.record(2);
+      expect(throttledTarget.calls).toEqual([1]);
+      vi.advanceTimersByTime(100);
+      expect(throttledTarget.calls).toEqual([1, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

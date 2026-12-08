@@ -127,11 +127,18 @@ resetGlobalConfig();
 
 ### State Management (`createStore`)
 
+`createStore` keeps state references stable across reads (`getState()`) for `useSyncExternalStore` compatibility in React and React Native—always treat the returned state as immutable and update via `setState` or `replaceState`. For plain-object stores, `setState` performs a **shallow** top-level merge by default, so nested objects should be spread explicitly, or pass `replace = true` / call `replaceState()` to replace the entire state.
+
 ```typescript
 import { createStore } from "dewixjs";
 
 const store = createStore(
-  { user: null as string | null, loggedIn: false, count: 0 },
+  {
+    user: null as string | null,
+    loggedIn: false,
+    count: 0,
+    preferences: { compact: false, notifications: true }
+  },
   { name: "auth" }
 );
 
@@ -146,9 +153,31 @@ const unsubSlice = store.select(
   }
 );
 
+// Shallow merge on top-level fields
 store.setState({ user: "alice", loggedIn: true });
 store.setState((prev) => ({ count: prev.count + 1 }));
-store.replaceState({ user: "bob", loggedIn: true, count: 10 });
+
+// Update nested objects explicitly
+store.setState((prev) => ({
+  preferences: { ...prev.preferences, compact: true }
+}));
+
+// Replace the entire state (replace=true or replaceState)
+store.setState(
+  {
+    user: "bob",
+    loggedIn: true,
+    count: 10,
+    preferences: { compact: false, notifications: false }
+  },
+  true
+);
+store.replaceState({
+  user: "carol",
+  loggedIn: false,
+  count: 0,
+  preferences: { compact: false, notifications: true }
+});
 
 // Reset to initial state and clear all subscribers when done
 store.reset();
@@ -198,8 +227,9 @@ import {
 } from "dewixjs/theme";
 
 // Resolve built-in presets
-const dark = createTheme("dark");
-const light = createTheme("light");
+const darkPreset = createTheme("dark");
+const lightPreset = createTheme("light");
+console.log(darkPreset.name, lightPreset.name);
 
 // Extend a preset or create a custom theme
 const midnight = createTheme("dark", {
@@ -226,13 +256,31 @@ const manager = createThemeManager({
   themes: [midnight, brand]
 });
 
+// Subscribe to theme changes
+const unsubscribe = manager.subscribe((nextTheme, prevTheme) => {
+  console.log("Theme changed:", prevTheme.name, "->", nextTheme.name);
+});
+
 manager.set("dark");
 manager.toggle(); // switches between light and dark modes
-manager.register(dark);
 manager.set("brand");
 
-console.log(manager.getName(), manager.getToken<string>("colors.primary"));
+// Update individual or nested tokens immutably and notify subscribers
+manager.setToken("colors.primary", "#6d28d9");
+manager.updateTokens({
+  colors: { accent: "#10b981" },
+  spacing: { md: 20 }
+});
+
+// Inspect active and registered themes
+console.log(manager.get().mode, manager.getName(), manager.list());
+console.log(manager.has("midnight"), manager.getTheme("midnight")?.mode);
+console.log(manager.getToken<string>("colors.primary"));
 console.log(formatShadowCss(darkTheme.tokens.shadows.sm));
+
+// Remove an inactive theme and clean up listener
+manager.unregister("midnight");
+unsubscribe();
 ```
 
 ### Internationalization (`dewixjs/i18n`)
@@ -264,6 +312,18 @@ i18n.setLocale("es");
 console.log(i18n.t("greeting", { name: "Dtech Webworks" }));
 console.log(i18n.t("nav.about")); // falls back to "en" -> "About"
 console.log(i18n.t("greeting", { name: "Team" }, { locale: "en" }));
+console.log(i18n.t("missing.key", undefined, { defaultValue: "Fallback text" }));
+
+// Inspect dictionaries and update fallback locale
+console.log(i18n.getLocales(), i18n.hasKey("nav.home", "es"));
+i18n.setFallbackLocale("es");
+
+// Subscribe to locale changes
+const unsubscribe = i18n.subscribe((nextLocale, prevLocale) => {
+  console.log("Locale changed:", prevLocale, "->", nextLocale);
+});
+i18n.setLocale("en");
+unsubscribe();
 ```
 
 ### Validation (`dewixjs/validation`)
@@ -291,10 +351,18 @@ if (!result.valid) {
 }
 ```
 
+Behavior notes:
+- `required()` rejects `null`, `undefined`, `""`, whitespace-only strings, and empty arrays (`[]`), while allowing `0`, `false`, and `{}`.
+- Optional validators (`email`, `numberRule`, `oneOf`) skip `null`, `undefined`, and `""` (but reject `[]`, wrong types, and whitespace-only strings unless explicitly allowed). `stringRule` skips `null` and `undefined`, skips `""` (and whitespace-only strings when `trim: true`) if `minLength` is omitted, and preserves `trim` only for length/pattern evaluation without mutating inputs.
+- Built-in error codes: `REQUIRED`, `EMAIL`, `STRING_TYPE`, `MIN_LENGTH`, `MAX_LENGTH`, `PATTERN`, `NUMBER_TYPE`, `INTEGER`, `MIN_VALUE`, `MAX_VALUE`, `ONE_OF`, `CUSTOM`.
+- Rule builders and runners throw `TypeError` / `RangeError` upfront on invalid configuration (such as non-plain `data`/`schema`, `NaN`/`Infinity` bounds, contradictory `min > max` or `minLength > maxLength`, non-`RegExp` patterns, or non-array `oneOf` inputs).
+
 ### API Client (`dewixjs/api`)
 
+`createApiClient` and `httpRequest` work in both Node.js and browser environments using standard `fetch` (or an injected `fetch` implementation). Sensitive default client headers (such as `Authorization`, `Cookie`, and API keys) are automatically stripped when calling an absolute URL on a different origin than `baseUrl`.
+
 ```typescript
-import { createApiClient, isApiError } from "dewixjs/api";
+import { createApiClient, httpRequest, isApiError } from "dewixjs/api";
 
 const api = createApiClient({
   baseUrl: "https://api.example.com",
@@ -306,11 +374,20 @@ api.setBaseUrl("https://api.example.com/v2");
 api.setTimeoutMs(8000);
 api.setHeader("x-client", "dewixjs");
 
+const controller = new AbortController();
+
 try {
   const res = await api.get<{ ok: boolean }>("/health", {
-    query: { verbose: true }
+    query: { verbose: true },
+    signal: controller.signal
   });
   console.log(res.data);
+
+  const rawText = await httpRequest<string>("https://api.example.com/status", {
+    responseType: "text",
+    timeoutMs: 0 // disable timeout for this request
+  });
+  console.log(rawText.data);
 } catch (error) {
   if (isApiError(error)) {
     console.error(error.code, error.status, error.message);
@@ -348,6 +425,12 @@ save.flush();
 onScroll();
 onScroll.cancel();
 ```
+
+Notes:
+- `deepMerge()` merges nested plain objects, replaces arrays/primitives, handles circular references, and skips unsafe prototype keys.
+- `flatten()` performs a single-level (shallow) array flatten.
+- `isObject()` matches any non-null, non-array object; `isPlainObject()` matches only plain objects (`Object.prototype` or `null` prototype).
+- `isEmpty()` checks nullish values, empty strings, arrays, `Map`/`Set`, and plain objects; `isBlank()` checks empty or whitespace-only strings.
 
 ## Scripts
 

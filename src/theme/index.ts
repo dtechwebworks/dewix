@@ -1,4 +1,5 @@
 import { deepClone, deepMerge, getPath, isPlainObject } from "../utils/index.js";
+import type { DeepPartial } from "../utils/index.js";
 import { darkTheme, lightTheme } from "./presets.js";
 import type {
   ShadowToken,
@@ -8,32 +9,45 @@ import type {
   ThemeManager,
   ThemeManagerOptions,
   ThemeMode,
-  ThemeOverrides
+  ThemeOverrides,
+  ThemeTokens
 } from "./types.js";
+import {
+  ROOT_TOKEN_GROUPS,
+  UNSAFE_THEME_KEYS,
+  areThemesEqual,
+  assertNoUnsafeKeys,
+  assertValidMode,
+  assertValidThemeDefinition,
+  assertValidThemeName,
+  validateThemeTokens
+} from "./validators.js";
 
 export * from "./types.js";
 export { lightTheme, darkTheme } from "./presets.js";
-
-function isThemeDefinition(value: unknown): value is ThemeDefinition {
-  return (
-    isPlainObject(value) &&
-    typeof value.name === "string" &&
-    (value.mode === "light" || value.mode === "dark") &&
-    isPlainObject(value.tokens) &&
-    isPlainObject((value.tokens as Record<string, unknown>).colors)
-  );
-}
 
 function getPresetTheme(mode: ThemeMode): ThemeDefinition {
   return mode === "dark" ? darkTheme : lightTheme;
 }
 
-function assertValidMode(mode: unknown): asserts mode is ThemeMode {
-  if (mode !== "light" && mode !== "dark") {
-    throw new Error(
-      `Invalid theme mode "${String(mode)}". Expected "light" or "dark".`
-    );
+function isCompleteThemeCandidate(value: unknown): value is ThemeDefinition {
+  if (!isPlainObject(value)) {
+    return false;
   }
+  if (!("name" in value && "mode" in value && "tokens" in value)) {
+    return false;
+  }
+  if (!isPlainObject(value.tokens)) {
+    return false;
+  }
+  const tokenKeys = Object.keys(value.tokens);
+  return (
+    tokenKeys.includes("colors") &&
+    tokenKeys.includes("typography") &&
+    tokenKeys.includes("spacing") &&
+    tokenKeys.includes("borders") &&
+    tokenKeys.includes("shadows")
+  );
 }
 
 /**
@@ -57,11 +71,7 @@ export function createTheme(
   secondArg?: ThemeOverrides | ThemeDefinition
 ): ThemeDefinition {
   if (typeof input === "string") {
-    const trimmedName = input.trim();
-    if (trimmedName.length === 0) {
-      throw new Error("Theme name must be a non-empty string");
-    }
-
+    const trimmedName = assertValidThemeName(input);
     const isBuiltInPreset = trimmedName === "light" || trimmedName === "dark";
 
     if (secondArg === undefined) {
@@ -73,11 +83,12 @@ export function createTheme(
       return deepClone(getPresetTheme(trimmedName));
     }
 
-    if (isThemeDefinition(secondArg)) {
+    if (isCompleteThemeCandidate(secondArg)) {
+      const validatedBase = assertValidThemeDefinition(secondArg);
       return {
         name: trimmedName,
-        mode: secondArg.mode,
-        tokens: deepClone(secondArg.tokens)
+        mode: validatedBase.mode,
+        tokens: validatedBase.tokens
       };
     }
 
@@ -87,6 +98,18 @@ export function createTheme(
 
     if (secondArg.mode !== undefined) {
       assertValidMode(secondArg.mode);
+    }
+
+    const resolvedName =
+      secondArg.name !== undefined
+        ? assertValidThemeName(secondArg.name)
+        : trimmedName;
+
+    if (secondArg.tokens !== undefined) {
+      if (!isPlainObject(secondArg.tokens)) {
+        throw new TypeError("Theme tokens must be a plain object");
+      }
+      assertNoUnsafeKeys(secondArg.tokens);
     }
 
     const resolvedMode: ThemeMode =
@@ -102,15 +125,12 @@ export function createTheme(
         )
       : deepClone(base.tokens);
 
-    const resolvedName =
-      typeof secondArg.name === "string" && secondArg.name.trim().length > 0
-        ? secondArg.name.trim()
-        : trimmedName;
+    validateThemeTokens(mergedTokens);
 
     return {
       name: resolvedName,
       mode: resolvedMode,
-      tokens: mergedTokens as unknown as ThemeDefinition["tokens"]
+      tokens: mergedTokens as unknown as ThemeTokens
     };
   }
 
@@ -120,15 +140,22 @@ export function createTheme(
     );
   }
 
-  if (typeof input.name !== "string" || input.name.trim().length === 0) {
-    throw new Error("Theme configuration requires a non-empty string name");
-  }
+  const resolvedName = assertValidThemeName(input.name);
 
   if (input.mode !== undefined) {
     assertValidMode(input.mode);
   }
 
-  const baseTheme = isThemeDefinition(secondArg) ? secondArg : undefined;
+  const baseTheme =
+    secondArg !== undefined ? assertValidThemeDefinition(secondArg) : undefined;
+
+  if (input.tokens !== undefined) {
+    if (!isPlainObject(input.tokens)) {
+      throw new TypeError("Theme tokens must be a plain object");
+    }
+    assertNoUnsafeKeys(input.tokens);
+  }
+
   const resolvedMode: ThemeMode = input.mode ?? baseTheme?.mode ?? "light";
   const base = baseTheme ?? getPresetTheme(resolvedMode);
 
@@ -139,10 +166,12 @@ export function createTheme(
       )
     : deepClone(base.tokens);
 
+  validateThemeTokens(mergedTokens);
+
   return {
-    name: input.name.trim(),
+    name: resolvedName,
     mode: resolvedMode,
-    tokens: mergedTokens as unknown as ThemeDefinition["tokens"]
+    tokens: mergedTokens as unknown as ThemeTokens
   };
 }
 
@@ -207,20 +236,33 @@ export function formatShadowCss(shadow: ShadowToken): string {
 export function createThemeManager(
   options: ThemeManagerOptions = {}
 ): ThemeManager {
+  if (!isPlainObject(options)) {
+    throw new TypeError("Theme manager options must be a plain object");
+  }
+
+  const validatedCustomThemes: ThemeDefinition[] = [];
+  if (options.themes !== undefined) {
+    if (!Array.isArray(options.themes)) {
+      throw new TypeError("Theme manager options.themes must be an array");
+    }
+    for (const theme of options.themes) {
+      validatedCustomThemes.push(assertValidThemeDefinition(theme));
+    }
+  }
+
+  const initialName =
+    options.initialTheme !== undefined
+      ? assertValidThemeName(options.initialTheme)
+      : lightTheme.name;
+
   const registry = new Map<string, ThemeDefinition>();
   registry.set(lightTheme.name, deepClone(lightTheme));
   registry.set(darkTheme.name, deepClone(darkTheme));
 
-  if (options.themes) {
-    for (const theme of options.themes) {
-      if (!theme || typeof theme.name !== "string" || theme.name.trim().length === 0) {
-        throw new Error("Theme name must be a non-empty string");
-      }
-      registry.set(theme.name, deepClone(theme));
-    }
+  for (const theme of validatedCustomThemes) {
+    registry.set(theme.name, theme);
   }
 
-  const initialName = options.initialTheme ?? lightTheme.name;
   const initial = registry.get(initialName);
   if (!initial) {
     throw new Error(`Unknown initial theme: "${initialName}"`);
@@ -242,21 +284,21 @@ export function createThemeManager(
     let target: ThemeDefinition;
 
     if (typeof nameOrTheme === "string") {
-      const found = registry.get(nameOrTheme);
+      const normalizedName = assertValidThemeName(nameOrTheme);
+      const found = registry.get(normalizedName);
       if (!found) {
-        throw new Error(`Theme "${nameOrTheme}" is not registered`);
+        throw new Error(`Theme "${normalizedName}" is not registered`);
       }
       target = deepClone(found);
     } else {
-      if (!isThemeDefinition(nameOrTheme) || nameOrTheme.name.trim().length === 0) {
-        throw new Error("Theme definition requires a valid non-empty name, mode, and tokens");
-      }
-      target = deepClone(nameOrTheme);
+      target = assertValidThemeDefinition(nameOrTheme);
       registry.set(target.name, deepClone(target));
     }
 
     activeTheme = target;
-    notify(target, prev);
+    if (!areThemesEqual(target, prev)) {
+      notify(target, prev);
+    }
     return deepClone(activeTheme);
   };
 
@@ -280,21 +322,30 @@ export function createThemeManager(
     },
 
     register(theme: ThemeDefinition): void {
-      if (!theme || typeof theme.name !== "string" || theme.name.trim().length === 0) {
-        throw new Error("Theme name must be a non-empty string");
+      const validated = assertValidThemeDefinition(theme);
+      registry.set(validated.name, validated);
+      if (
+        validated.name === activeTheme.name &&
+        !areThemesEqual(validated, activeTheme)
+      ) {
+        const prev = activeTheme;
+        activeTheme = deepClone(validated);
+        notify(activeTheme, prev);
       }
-      registry.set(theme.name, deepClone(theme));
     },
 
     unregister(name: string): boolean {
-      if (activeTheme.name === name) {
-        throw new Error(`Cannot unregister the currently active theme "${name}"`);
+      const normalizedName = assertValidThemeName(name);
+      if (activeTheme.name === normalizedName) {
+        throw new Error(
+          `Cannot unregister the currently active theme "${normalizedName}"`
+        );
       }
-      return registry.delete(name);
+      return registry.delete(normalizedName);
     },
 
     has(name: string): boolean {
-      return registry.has(name);
+      return typeof name === "string" ? registry.has(name.trim()) : false;
     },
 
     list(): string[] {
@@ -302,15 +353,105 @@ export function createThemeManager(
     },
 
     getTheme(name: string): ThemeDefinition | undefined {
-      const found = registry.get(name);
+      if (typeof name !== "string") {
+        return undefined;
+      }
+      const found = registry.get(name.trim());
       return found ? deepClone(found) : undefined;
     },
 
     getToken<T = unknown>(path: string): T | undefined {
-      return getPath<T>(
+      const value = getPath<T>(
         activeTheme.tokens as unknown as Record<string, unknown>,
         path
       );
+      return value === undefined ? undefined : deepClone(value);
+    },
+
+    setToken(path: string, value: unknown): ThemeDefinition {
+      if (typeof path !== "string" || path.trim().length === 0) {
+        throw new Error("Token path must be a non-empty string");
+      }
+      if (value === undefined) {
+        throw new TypeError("Token value must not be undefined");
+      }
+
+      const segments = path.split(".");
+      for (const segment of segments) {
+        if (segment.length === 0 || segment !== segment.trim()) {
+          throw new Error(`Invalid token path "${path}"`);
+        }
+        if (UNSAFE_THEME_KEYS.has(segment)) {
+          throw new Error(`Unsafe token key "${segment}" is not allowed`);
+        }
+      }
+
+      const rootGroup = segments[0]!;
+      if (!ROOT_TOKEN_GROUPS.has(rootGroup)) {
+        throw new Error(`Unknown theme token group "${rootGroup}"`);
+      }
+
+      assertNoUnsafeKeys(value);
+
+      const candidateTokens = deepClone(activeTheme.tokens) as unknown as Record<
+        string,
+        unknown
+      >;
+      let cursor: Record<string, unknown> = candidateTokens;
+
+      for (let i = 0; i < segments.length - 1; i++) {
+        const segment = segments[i]!;
+        const nextVal = cursor[segment];
+        if (!isPlainObject(nextVal)) {
+          throw new Error(
+            `Cannot traverse non-object token at "${segments.slice(0, i + 1).join(".")}"`
+          );
+        }
+        cursor = nextVal;
+      }
+
+      const leafKey = segments[segments.length - 1]!;
+      cursor[leafKey] = deepClone(value);
+      validateThemeTokens(candidateTokens);
+
+      const prev = activeTheme;
+      const nextTheme: ThemeDefinition = {
+        ...deepClone(activeTheme),
+        tokens: candidateTokens as unknown as ThemeTokens
+      };
+      activeTheme = nextTheme;
+      registry.set(nextTheme.name, deepClone(nextTheme));
+      notify(nextTheme, prev);
+      return deepClone(activeTheme);
+    },
+
+    updateTokens(patch: DeepPartial<ThemeTokens>): ThemeDefinition {
+      if (!isPlainObject(patch)) {
+        throw new TypeError("Theme token patch must be a plain object");
+      }
+      assertNoUnsafeKeys(patch);
+
+      for (const key of Object.keys(patch)) {
+        if (!ROOT_TOKEN_GROUPS.has(key)) {
+          throw new Error(`Unknown theme token group "${key}"`);
+        }
+      }
+
+      const candidateTokens = deepMerge(
+        activeTheme.tokens as unknown as Record<string, unknown>,
+        patch as Record<string, unknown>
+      );
+      validateThemeTokens(candidateTokens);
+
+      const prev = activeTheme;
+      const nextTheme: ThemeDefinition = {
+        ...deepClone(activeTheme),
+        tokens: candidateTokens as unknown as ThemeTokens
+      };
+      activeTheme = nextTheme;
+      registry.set(nextTheme.name, deepClone(nextTheme));
+      notify(nextTheme, prev);
+      return deepClone(activeTheme);
     },
 
     subscribe(listener: ThemeListener): () => void {

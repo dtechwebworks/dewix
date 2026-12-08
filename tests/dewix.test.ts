@@ -82,6 +82,10 @@ describe("createDewix integration", () => {
       expect.objectContaining({ name: "dark", mode: "dark" })
     );
 
+    // Repeating set("dark") with identical theme should not emit duplicate themeChange
+    app.theme.set("dark");
+    expect(onThemeChange).toHaveBeenCalledTimes(1);
+
     app.theme.set("ocean");
     expect(app.theme.getToken<string>("colors.primary")).toBe("#0ea5e9");
 
@@ -185,6 +189,12 @@ describe("createDewix integration", () => {
     expect(() => createDewix({ fallbackLocale: "   " })).toThrow(
       /Fallback locale must be a non-empty string/
     );
+    expect(() =>
+      createDewix({
+        theme: { name: "broken", mode: "light" } as unknown as string
+      })
+    ).toThrow(TypeError);
+    expect(() => createDewix({ theme: "__proto__" })).toThrow(/Unsafe theme name/);
 
     const app = createDewix({ theme: "light", locale: "en" });
     const onConfigChange = vi.fn();
@@ -196,6 +206,7 @@ describe("createDewix integration", () => {
     app.events.on("localeChange", onLocaleChange);
 
     expect(() => app.config.set("theme", "nonexistent")).toThrow(/not registered/);
+    expect(() => app.config.set("theme", "__proto__")).toThrow(/Unsafe theme name/);
     expect(() => app.config.update({ theme: "nonexistent" })).toThrow(/not registered/);
     expect(app.config.get("theme")).toBe("light");
     expect(app.theme.getName()).toBe("light");

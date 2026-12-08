@@ -144,5 +144,7 @@ export interface ThemeManager {
   list: () => string[];
   getTheme: (name: string) => ThemeDefinition | undefined;
   getToken: <T = unknown>(path: string) => T | undefined;
+  setToken: (path: string, value: unknown) => ThemeDefinition;
+  updateTokens: (patch: DeepPartial<ThemeTokens>) => ThemeDefinition;
   subscribe: (listener: ThemeListener) => () => void;
 }

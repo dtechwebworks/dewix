@@ -239,6 +239,77 @@ describe("core/store", () => {
       createStore({ a: 1 }, { equalityFn: "bad" as unknown as () => boolean })
     ).toThrow(TypeError);
   });
+
+  it("delivers consistent snapshots on re-entrant setState, validates options/updaters, and supports replace=true", () => {
+    // 1. Invalid createStore options
+    expect(() =>
+      createStore({ count: 0 }, null as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+    expect(() =>
+      createStore({ count: 0 }, [] as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+    expect(() =>
+      createStore({ count: 0 }, "bad" as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+    expect(() =>
+      createStore({ count: 0 }, { name: 123 as unknown as string })
+    ).toThrow(TypeError);
+
+    // 2. Re-entrant setState inside a subscriber keeps outer (nextState, prevState) snapshots intact
+    const store = createStore({ count: 0, label: "init" });
+    const sub1Calls: Array<[number, number]> = [];
+    const sub2Calls: Array<[number, number]> = [];
+
+    store.subscribe((next, prev) => {
+      sub1Calls.push([next.count, prev.count]);
+      if (next.count === 1) {
+        store.setState({ count: 2 });
+      }
+    });
+    store.subscribe((next, prev) => {
+      sub2Calls.push([next.count, prev.count]);
+    });
+
+    store.setState({ count: 1 });
+    expect(store.getState()).toEqual({ count: 2, label: "init" });
+    expect(sub1Calls).toEqual([
+      [1, 0],
+      [2, 1]
+    ]);
+    // sub2 receives the inner commit (2, 1) and the unmodified outer snapshot (1, 0)
+    expect(sub2Calls).toEqual([
+      [2, 1],
+      [1, 0]
+    ]);
+
+    // 3. Invalid updater results on object stores with replace=false throw TypeError without mutating or notifying
+    const callsBeforeInvalid = sub2Calls.length;
+    for (const invalid of [undefined, null, 42, "oops", [1, 2]]) {
+      expect(() =>
+        store.setState(invalid as unknown as { count: number })
+      ).toThrow(TypeError);
+    }
+    expect(() =>
+      store.setState((() => undefined) as unknown as () => { count: number })
+    ).toThrow(TypeError);
+    expect(store.getState()).toEqual({ count: 2, label: "init" });
+    expect(sub2Calls.length).toBe(callsBeforeInvalid);
+
+    // 4. replace=true and replaceState replace object state completely
+    store.setState({ count: 10 } as { count: number; label: string }, true);
+    expect(store.getState()).toEqual({ count: 10 });
+    expect("label" in store.getState()).toBe(false);
+
+    const nullableObjStore = createStore<{ count: number } | null>({
+      count: 1
+    });
+    nullableObjStore.setState(null, true);
+    expect(nullableObjStore.getState()).toBeNull();
+    nullableObjStore.setState({ count: 5 });
+    expect(nullableObjStore.getState()).toEqual({ count: 5 });
+    nullableObjStore.replaceState(null);
+    expect(nullableObjStore.getState()).toBeNull();
+  });
 });
 
 describe("core/events", () => {

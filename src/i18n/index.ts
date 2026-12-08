@@ -1,9 +1,8 @@
-import { deepClone, deepMerge, getPath } from "../utils/index.js";
+import { deepClone, deepMerge, getPath, isPlainObject } from "../utils/index.js";
 import type {
   I18nManager,
   I18nOptions,
   LocaleChangeListener,
-  TranslationDictionaries,
   TranslationDictionary,
   TranslationParams,
   TranslateOptions
@@ -11,11 +10,62 @@ import type {
 
 export * from "./types.js";
 
+const UNSAFE_I18N_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function assertValidLocale(locale: unknown, label = "Locale"): string {
+  if (typeof locale !== "string") {
+    throw new TypeError(`${label} must be a non-empty string`);
+  }
+  const trimmed = locale.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`${label} must be a non-empty string`);
+  }
+  if (UNSAFE_I18N_KEYS.has(trimmed)) {
+    throw new Error(`Unsafe ${label.toLowerCase()} "${trimmed}" is not allowed`);
+  }
+  return trimmed;
+}
+
+function assertValidTranslationDictionary(
+  messages: unknown,
+  path = "messages",
+  active = new WeakSet<object>()
+): asserts messages is TranslationDictionary {
+  if (!isPlainObject(messages)) {
+    throw new TypeError(`Translation dictionary "${path}" must be a plain object`);
+  }
+  if (active.has(messages)) {
+    throw new Error("Circular reference detected in translation dictionary");
+  }
+
+  active.add(messages);
+  try {
+    for (const key of Object.keys(messages)) {
+      if (UNSAFE_I18N_KEYS.has(key)) {
+        throw new Error(`Unsafe translation key "${key}" is not allowed`);
+      }
+      const value = messages[key];
+      if (typeof value === "string") {
+        continue;
+      }
+      if (isPlainObject(value)) {
+        assertValidTranslationDictionary(value, `${path}.${key}`, active);
+        continue;
+      }
+      throw new TypeError(
+        `Translation value at "${path}.${key}" must be a string or plain object`
+      );
+    }
+  } finally {
+    active.delete(messages);
+  }
+}
+
 function interpolate(
   template: string,
   params?: TranslationParams
 ): string {
-  if (!params) {
+  if (!params || typeof params !== "object") {
     return template;
   }
   return template.replace(
@@ -25,7 +75,11 @@ function interpolate(
       if (!key || !Object.prototype.hasOwnProperty.call(params, key)) {
         return match;
       }
-      return String(params[key]);
+      const value = (params as Record<string, unknown>)[key];
+      if (value === undefined || value === null) {
+        return match;
+      }
+      return String(value);
     }
   );
 }
@@ -55,16 +109,34 @@ function lookupTranslation(
  * parameter interpolation, and fallback locale resolution.
  */
 export function createI18n(options: I18nOptions = {}): I18nManager {
-  let currentLocale = options.locale ?? "en";
-  let fallbackLocale = options.fallbackLocale ?? "en";
-  const dictionaries: TranslationDictionaries = {};
-  const listeners = new Set<LocaleChangeListener>();
+  if (!isPlainObject(options)) {
+    throw new TypeError("i18n options must be a plain object");
+  }
 
-  if (options.messages) {
-    for (const [locale, messages] of Object.entries(options.messages)) {
-      dictionaries[locale] = deepClone(messages);
+  let currentLocale =
+    options.locale !== undefined
+      ? assertValidLocale(options.locale, "Locale")
+      : "en";
+  let fallbackLocale =
+    options.fallbackLocale !== undefined
+      ? assertValidLocale(options.fallbackLocale, "Fallback locale")
+      : "en";
+
+  const validatedEntries: Array<[string, TranslationDictionary]> = [];
+  if (options.messages !== undefined) {
+    if (!isPlainObject(options.messages)) {
+      throw new TypeError("i18n messages must be a plain object");
+    }
+    for (const key of Object.keys(options.messages)) {
+      const normalizedLocale = assertValidLocale(key, "Locale");
+      const dict = options.messages[key];
+      assertValidTranslationDictionary(dict, `messages.${normalizedLocale}`);
+      validatedEntries.push([normalizedLocale, deepClone(dict)]);
     }
   }
+
+  const dictionaries = new Map<string, TranslationDictionary>(validatedEntries);
+  const listeners = new Set<LocaleChangeListener>();
 
   return {
     getLocale(): string {
@@ -72,17 +144,15 @@ export function createI18n(options: I18nOptions = {}): I18nManager {
     },
 
     setLocale(locale: string): void {
-      if (typeof locale !== "string" || locale.trim().length === 0) {
-        throw new Error("Locale must be a non-empty string");
-      }
+      const normalizedLocale = assertValidLocale(locale, "Locale");
       const prev = currentLocale;
-      if (prev === locale) {
+      if (prev === normalizedLocale) {
         return;
       }
-      currentLocale = locale;
+      currentLocale = normalizedLocale;
       for (const listener of Array.from(listeners)) {
         if (listeners.has(listener)) {
-          listener(locale, prev);
+          listener(normalizedLocale, prev);
         }
       }
     },
@@ -92,36 +162,39 @@ export function createI18n(options: I18nOptions = {}): I18nManager {
     },
 
     setFallbackLocale(locale: string): void {
-      if (typeof locale !== "string" || locale.trim().length === 0) {
-        throw new Error("Fallback locale must be a non-empty string");
-      }
-      fallbackLocale = locale;
+      fallbackLocale = assertValidLocale(locale, "Fallback locale");
     },
 
     getLocales(): string[] {
-      return Object.keys(dictionaries);
+      return Array.from(dictionaries.keys());
     },
 
     addMessages(locale: string, messages: TranslationDictionary): void {
-      if (typeof locale !== "string" || locale.trim().length === 0) {
-        throw new Error("Locale must be a non-empty string");
-      }
-      const existing = dictionaries[locale] ?? {};
-      dictionaries[locale] = deepMerge(
+      const normalizedLocale = assertValidLocale(locale, "Locale");
+      assertValidTranslationDictionary(messages);
+      const existing = dictionaries.get(normalizedLocale) ?? {};
+      const merged = deepMerge(
         existing as Record<string, unknown>,
         messages as Record<string, unknown>
       ) as TranslationDictionary;
+      dictionaries.set(normalizedLocale, merged);
     },
 
     setMessages(locale: string, messages: TranslationDictionary): void {
-      if (typeof locale !== "string" || locale.trim().length === 0) {
-        throw new Error("Locale must be a non-empty string");
-      }
-      dictionaries[locale] = deepClone(messages);
+      const normalizedLocale = assertValidLocale(locale, "Locale");
+      assertValidTranslationDictionary(messages);
+      dictionaries.set(normalizedLocale, deepClone(messages));
     },
 
-    hasKey(key: string, locale = currentLocale): boolean {
-      return lookupTranslation(dictionaries[locale], key) !== undefined;
+    hasKey(key: string, locale?: string): boolean {
+      if (typeof key !== "string") {
+        throw new TypeError("Translation key must be a string");
+      }
+      const targetLocale =
+        locale !== undefined
+          ? assertValidLocale(locale, "Locale")
+          : currentLocale;
+      return lookupTranslation(dictionaries.get(targetLocale), key) !== undefined;
     },
 
     t(
@@ -129,14 +202,34 @@ export function createI18n(options: I18nOptions = {}): I18nManager {
       params?: TranslationParams,
       translateOptions?: TranslateOptions
     ): string {
-      const targetLocale = translateOptions?.locale ?? currentLocale;
-      const primary = lookupTranslation(dictionaries[targetLocale], key);
+      if (typeof key !== "string") {
+        throw new TypeError("Translation key must be a string");
+      }
+      if (translateOptions !== undefined && !isPlainObject(translateOptions)) {
+        throw new TypeError("Translate options must be a plain object");
+      }
+      if (
+        translateOptions?.defaultValue !== undefined &&
+        typeof translateOptions.defaultValue !== "string"
+      ) {
+        throw new TypeError("defaultValue must be a string");
+      }
+
+      const targetLocale =
+        translateOptions?.locale !== undefined
+          ? assertValidLocale(translateOptions.locale, "Locale")
+          : currentLocale;
+
+      const primary = lookupTranslation(dictionaries.get(targetLocale), key);
       if (primary !== undefined) {
         return interpolate(primary, params);
       }
 
       if (targetLocale !== fallbackLocale) {
-        const fallback = lookupTranslation(dictionaries[fallbackLocale], key);
+        const fallback = lookupTranslation(
+          dictionaries.get(fallbackLocale),
+          key
+        );
         if (fallback !== undefined) {
           return interpolate(fallback, params);
         }

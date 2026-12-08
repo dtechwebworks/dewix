@@ -255,4 +255,248 @@ describe("api", () => {
       vi.useRealTimers();
     }
   });
+
+  it("handles body read failures, body timeouts, mid-body aborts, pre-aborted signals, and non-Error abort reasons", async () => {
+    // 1. Response body read failure -> ApiError NETWORK_ERROR
+    const bodyReadFailFetch: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: { forEach: (cb) => cb("application/json", "content-type") },
+      json: async () => ({}),
+      text: async () => {
+        throw new Error("Stream reset");
+      }
+    });
+
+    await expect(
+      httpRequest("https://api.example.com/stream-err", {
+        fetch: bodyReadFailFetch
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        isApiError(err) &&
+        err.code === "NETWORK_ERROR" &&
+        err.message === "Stream reset"
+    );
+
+    // 2. Timeout during response body reading
+    vi.useFakeTimers();
+    try {
+      const slowBodyFetch: FetchLike = async () => ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: { forEach: (cb) => cb("text/plain", "content-type") },
+        json: async () => ({}),
+        text: () => new Promise<string>(() => undefined)
+      });
+
+      const bodyTimeoutPromise = httpRequest("https://api.example.com/slow-body", {
+        timeoutMs: 40,
+        fetch: slowBodyFetch
+      });
+      const bodyTimeoutAssertion = expect(bodyTimeoutPromise).rejects.toSatisfy(
+        (err: unknown) => isApiError(err) && err.code === "TIMEOUT_ERROR"
+      );
+      await vi.advanceTimersByTimeAsync(40);
+      await bodyTimeoutAssertion;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 3. External abort during response body reading
+    const midBodyAbortController = new AbortController();
+    const abortableBodyFetch: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: { forEach: (cb) => cb("text/plain", "content-type") },
+      json: async () => ({}),
+      text: () =>
+        new Promise<string>((_resolve) => {
+          setTimeout(() => midBodyAbortController.abort("user-cancelled"), 5);
+        })
+    });
+
+    await expect(
+      httpRequest("https://api.example.com/abort-body", {
+        signal: midBodyAbortController.signal,
+        timeoutMs: 5000,
+        fetch: abortableBodyFetch
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isApiError(err) && err.code === "ABORT_ERROR"
+    );
+
+    // 4. Pre-aborted signal rejects immediately without invoking fetch
+    const preAborted = new AbortController();
+    preAborted.abort("already-aborted");
+    const uncalledFetch = vi.fn<FetchLike>();
+    await expect(
+      httpRequest("https://api.example.com/pre-aborted", {
+        signal: preAborted.signal,
+        timeoutMs: 50,
+        fetch: uncalledFetch
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isApiError(err) && err.code === "ABORT_ERROR"
+    );
+    expect(uncalledFetch).not.toHaveBeenCalled();
+
+    // 5. Non-Error abort reason during fetch
+    const reasonController = new AbortController();
+    const reasonFetch: FetchLike = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener?.("abort", () => {
+          reject("cancelled-by-reason");
+        });
+        reasonController.abort("cancelled-by-reason");
+      });
+
+    await expect(
+      httpRequest("https://api.example.com/reason-abort", {
+        signal: reasonController.signal,
+        fetch: reasonFetch
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isApiError(err) && err.code === "ABORT_ERROR"
+    );
+  });
+
+  it("protects sensitive headers across origins and handles URLs, responseType, timeoutMs: 0, setBaseUrl, and validation", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> | undefined }> =
+      [];
+    const mockFetch: FetchLike = async (url, init) => {
+      calls.push({ url, headers: init?.headers });
+      if (url.includes("/empty-json")) {
+        return createMockResponse(200, "", { "content-type": "application/json" });
+      }
+      if (url.includes("/raw-text")) {
+        return createMockResponse(200, '{"raw":true}', {
+          "content-type": "application/json"
+        });
+      }
+      return createMockResponse(200, { ok: true });
+    };
+
+    const client = createApiClient({
+      baseUrl: "https://api.example.com/v1?env=prod",
+      headers: {
+        Authorization: "Bearer top-secret",
+        "X-API-Key": "secret-key",
+        Cookie: "sid=123",
+        "X-App": "dewix"
+      },
+      fetch: mockFetch
+    });
+
+    // Relative and same-origin absolute URLs preserve sensitive headers
+    await client.get("/me");
+    await client.get("https://api.example.com/v2/profile");
+    expect(calls[0]?.url).toBe("https://api.example.com/v1/me?env=prod");
+    expect(calls[0]?.headers?.Authorization).toBe("Bearer top-secret");
+    expect(calls[1]?.headers?.Authorization).toBe("Bearer top-secret");
+
+    // Cross-origin absolute URL strips sensitive headers
+    await client.get("https://external.attacker.test/collect");
+    expect(calls[2]?.headers?.Authorization).toBeUndefined();
+    expect(calls[2]?.headers?.["X-API-Key"]).toBeUndefined();
+    expect(calls[2]?.headers?.Cookie).toBeUndefined();
+    expect(calls[2]?.headers?.["X-App"]).toBe("dewix");
+
+    // setBaseUrl updates subsequent request URLs
+    client.setBaseUrl("https://v2.example.com");
+    await client.get("/health");
+    expect(calls[3]?.url).toBe("https://v2.example.com/health");
+
+    // responseType: "text" and empty 200 JSON response
+    const textRes = await client.get<string>("/raw-text", {
+      responseType: "text"
+    });
+    expect(textRes.data).toBe('{"raw":true}');
+
+    const emptyJsonRes = await client.get("/empty-json");
+    expect(emptyJsonRes.data).toBeUndefined();
+
+    // timeoutMs: 0 disables timeout
+    vi.useFakeTimers();
+    try {
+      const delayedFetch: FetchLike = () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(createMockResponse(200, { ok: true })), 200);
+        });
+      const zeroTimeoutPromise = httpRequest("https://api.example.com/delayed", {
+        timeoutMs: 0,
+        fetch: delayedFetch
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      const delayedRes = await zeroTimeoutPromise;
+      expect(delayedRes.data).toEqual({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // URL query + hash fragment preservation
+    expect(
+      buildUrl("https://api.example.com/v1?token=1", "/docs?sort=asc#intro", {
+        page: 2
+      })
+    ).toBe("https://api.example.com/v1/docs?token=1&sort=asc&page=2#intro");
+    expect(
+      buildUrl("", "/local#section", { q: "hello" })
+    ).toBe("/local?q=hello#section");
+    expect(() => buildUrl("", "//evil.example/path")).toThrow(TypeError);
+
+    // GET / HEAD body rejection
+    await expect(
+      httpRequest("https://api.example.com/get-body", {
+        method: "GET",
+        body: { a: 1 },
+        fetch: mockFetch
+      })
+    ).rejects.toThrow(TypeError);
+    await expect(
+      httpRequest("https://api.example.com/head-body", {
+        method: "HEAD",
+        body: "abc",
+        fetch: mockFetch
+      })
+    ).rejects.toThrow(TypeError);
+
+    // Circular and BigInt JSON serialization errors
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(
+      client.post("/circular", circular)
+    ).rejects.toThrow(/Failed to serialize request body as JSON/);
+    await expect(
+      client.post("/bigint", { id: BigInt(10) })
+    ).rejects.toThrow(/Failed to serialize request body as JSON/);
+
+    // Invalid and unsafe headers
+    expect(() => client.setHeader("X-Bad\r\n", "v")).toThrow(TypeError);
+    expect(() => client.setHeader("X-Ok", "val\r\nInjected: 1")).toThrow(
+      TypeError
+    );
+    expect(() => client.setHeader("__proto__", "bad")).toThrow(/Unsafe header/);
+    expect(() => client.setHeader("", "bad")).toThrow(TypeError);
+    expect(() => client.setHeader("X-Num", 123 as unknown as string)).toThrow(
+      TypeError
+    );
+
+    // Invalid client configuration and setBaseUrl
+    expect(() =>
+      createApiClient(null as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+    expect(() =>
+      createApiClient({ baseUrl: 123 as unknown as string })
+    ).toThrow(TypeError);
+    expect(() =>
+      createApiClient({ fetch: "bad" as unknown as FetchLike })
+    ).toThrow(TypeError);
+    expect(() => client.setBaseUrl(123 as unknown as string)).toThrow(
+      TypeError
+    );
+  });
 });

@@ -3,6 +3,9 @@
  */
 
 export function unique<T>(items: readonly T[]): T[] {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
   return Array.from(new Set(items));
 }
 
@@ -10,6 +13,12 @@ export function uniqueBy<T, K>(
   items: readonly T[],
   keyFn: (item: T) => K
 ): T[] {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
+  if (typeof keyFn !== "function") {
+    throw new TypeError("keyFn must be a function");
+  }
   const seen = new Set<K>();
   const result: T[] = [];
   for (const item of items) {
@@ -42,13 +51,25 @@ export function groupBy<T, K extends string | number | symbol>(
   items: readonly T[],
   keyFn: (item: T) => K
 ): Record<K, T[]> {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
+  if (typeof keyFn !== "function") {
+    throw new TypeError("keyFn must be a function");
+  }
   const result = {} as Record<K, T[]>;
   for (const item of items) {
     const key = keyFn(item);
     if (!Object.prototype.hasOwnProperty.call(result, key)) {
-      result[key] = [];
+      Object.defineProperty(result, key, {
+        value: [] as T[],
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
     }
-    result[key].push(item);
+    const bucket = Object.getOwnPropertyDescriptor(result, key)?.value as T[];
+    bucket.push(item);
   }
   return result;
 }
@@ -56,10 +77,16 @@ export function groupBy<T, K extends string | number | symbol>(
 export function compact<T>(
   items: readonly (T | null | undefined | false | "" | 0)[]
 ): T[] {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
   return items.filter(Boolean) as T[];
 }
 
 export function flatten<T>(items: readonly (T | readonly T[])[]): T[] {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
   const result: T[] = [];
   for (const item of items) {
     if (Array.isArray(item)) {
@@ -75,6 +102,12 @@ export function partition<T>(
   items: readonly T[],
   predicate: (item: T, index: number) => boolean
 ): [T[], T[]] {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array");
+  }
+  if (typeof predicate !== "function") {
+    throw new TypeError("predicate must be a function");
+  }
   const matched: T[] = [];
   const unmatched: T[] = [];
   items.forEach((item, index) => {

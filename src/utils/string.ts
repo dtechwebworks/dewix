@@ -2,7 +2,14 @@
  * String manipulation helpers.
  */
 
+function assertString(value: unknown, label = "value"): asserts value is string {
+  if (typeof value !== "string") {
+    throw new TypeError(`${label} must be a string`);
+  }
+}
+
 export function capitalize(value: string): string {
+  assertString(value);
   if (value.length === 0) {
     return value;
   }
@@ -10,9 +17,11 @@ export function capitalize(value: string): string {
 }
 
 function splitWords(value: string): string[] {
+  assertString(value);
   return value
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_\-\s]+/g, " ")
+    .replace(/[^a-zA-Z0-9]+/g, " ")
     .trim()
     .split(" ")
     .filter(Boolean);
@@ -49,6 +58,8 @@ export function truncate(
   maxLength: number,
   suffix = "..."
 ): string {
+  assertString(value);
+  assertString(suffix, "suffix");
   if (!Number.isInteger(maxLength) || maxLength < 0) {
     throw new RangeError("maxLength must be a non-negative integer");
   }
@@ -62,6 +73,7 @@ export function truncate(
 }
 
 export function slugify(value: string): string {
+  assertString(value);
   return value
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -71,5 +83,6 @@ export function slugify(value: string): string {
 }
 
 export function isBlank(value: string): boolean {
+  assertString(value);
   return value.trim().length === 0;
 }

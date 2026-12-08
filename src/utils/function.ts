@@ -35,23 +35,27 @@ export function debounce<TArgs extends unknown[]>(
 
   let timerId: ReturnType<typeof setTimeout> | undefined;
   let lastArgs: TArgs | undefined;
+  let lastThis: unknown;
 
   const invoke = () => {
     const args = lastArgs;
+    const context = lastThis;
     timerId = undefined;
     lastArgs = undefined;
+    lastThis = undefined;
     if (args !== undefined) {
-      fn(...args);
+      fn.apply(context, args);
     }
   };
 
-  const debounced = ((...args: TArgs) => {
+  const debounced = function (this: unknown, ...args: TArgs) {
     lastArgs = args;
+    lastThis = this;
     if (timerId !== undefined) {
       clearTimeout(timerId);
     }
     timerId = setTimeout(invoke, waitMs);
-  }) as DebouncedFunction<TArgs>;
+  } as DebouncedFunction<TArgs>;
 
   debounced.cancel = () => {
     if (timerId !== undefined) {
@@ -59,6 +63,7 @@ export function debounce<TArgs extends unknown[]>(
       timerId = undefined;
     }
     lastArgs = undefined;
+    lastThis = undefined;
   };
 
   debounced.flush = () => {
@@ -94,8 +99,9 @@ export function throttle<TArgs extends unknown[]>(
   let lastCallTime: number | undefined;
   let timerId: ReturnType<typeof setTimeout> | undefined;
   let pendingArgs: TArgs | undefined;
+  let pendingThis: unknown;
 
-  const throttled = ((...args: TArgs) => {
+  const throttled = function (this: unknown, ...args: TArgs) {
     const now = Date.now();
 
     if (lastCallTime === undefined && !leading) {
@@ -112,22 +118,26 @@ export function throttle<TArgs extends unknown[]>(
       }
       lastCallTime = now;
       pendingArgs = undefined;
-      fn(...args);
+      pendingThis = undefined;
+      fn.apply(this, args);
     } else if (trailing) {
       pendingArgs = args;
+      pendingThis = this;
       if (timerId === undefined) {
         timerId = setTimeout(() => {
           lastCallTime = leading ? Date.now() : undefined;
           timerId = undefined;
           const argsToCall = pendingArgs;
+          const contextToCall = pendingThis;
           pendingArgs = undefined;
+          pendingThis = undefined;
           if (argsToCall !== undefined) {
-            fn(...argsToCall);
+            fn.apply(contextToCall, argsToCall);
           }
         }, remaining);
       }
     }
-  }) as ThrottledFunction<TArgs>;
+  } as ThrottledFunction<TArgs>;
 
   throttled.cancel = () => {
     if (timerId !== undefined) {
@@ -136,6 +146,7 @@ export function throttle<TArgs extends unknown[]>(
     }
     lastCallTime = undefined;
     pendingArgs = undefined;
+    pendingThis = undefined;
   };
 
   return throttled;

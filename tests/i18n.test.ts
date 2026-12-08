@@ -104,4 +104,170 @@ describe("i18n", () => {
     expect(() => i18n.addMessages(" ", { a: "b" })).toThrow(/non-empty string/);
     expect(() => i18n.setMessages("", { a: "b" })).toThrow(/non-empty string/);
   });
+
+  it("uses Map storage safely, rejects unsafe keys and malformed dicts/options, and normalizes locales", () => {
+    // Rejects malformed initial options
+    expect(() =>
+      createI18n(null as unknown as Record<string, unknown>)
+    ).toThrow(TypeError);
+    expect(() => createI18n({ locale: "" })).toThrow(/non-empty string/);
+    expect(() => createI18n({ fallbackLocale: "   " })).toThrow(
+      /non-empty string/
+    );
+    expect(() => createI18n({ locale: "__proto__" })).toThrow(
+      /Unsafe locale/
+    );
+    expect(() =>
+      createI18n({
+        messages: { en: "not-an-object" } as unknown as Record<
+          string,
+          Record<string, string>
+        >
+      })
+    ).toThrow(TypeError);
+    expect(() =>
+      createI18n({
+        messages: { en: { count: 123 } } as unknown as Record<
+          string,
+          Record<string, string>
+        >
+      })
+    ).toThrow(TypeError);
+
+    const i18n = createI18n({
+      locale: "  en  ",
+      fallbackLocale: "  en  ",
+      messages: {
+        "  en  ": {
+          hello: "Hello",
+          "flat.dotted": "Flat dotted value"
+        }
+      }
+    });
+
+    expect(i18n.getLocale()).toBe("en");
+    expect(i18n.getFallbackLocale()).toBe("en");
+    expect(i18n.getLocales()).toEqual(["en"]);
+    expect(i18n.t("flat.dotted")).toBe("Flat dotted value");
+
+    // Inherited Object.prototype property names do not collide with dictionary lookup
+    expect(i18n.hasKey("hello", "toString")).toBe(false);
+    expect(i18n.t("hello", undefined, { locale: "toString" })).toBe("Hello");
+    expect(i18n.t("valueOf")).toBe("valueOf");
+
+    // Unsafe locale names & dictionary keys are rejected
+    for (const unsafe of ["__proto__", "constructor", "prototype"]) {
+      expect(() => i18n.setLocale(unsafe)).toThrow(/Unsafe locale/);
+      expect(() => i18n.setFallbackLocale(unsafe)).toThrow(/Unsafe fallback/);
+      expect(() => i18n.addMessages(unsafe, { a: "b" })).toThrow(/Unsafe locale/);
+      expect(() => i18n.setMessages(unsafe, { a: "b" })).toThrow(/Unsafe locale/);
+      expect(() => i18n.hasKey("a", unsafe)).toThrow(/Unsafe locale/);
+      expect(() => i18n.t("a", undefined, { locale: unsafe })).toThrow(
+        /Unsafe locale/
+      );
+    }
+
+    const unsafeDict = JSON.parse(
+      '{"nested":{"__proto__":{"polluted":"yes"}}}'
+    ) as Record<string, Record<string, string>>;
+    expect(() => i18n.addMessages("en", unsafeDict)).toThrow(
+      /Unsafe translation key/
+    );
+    expect(() => i18n.setMessages("fr", unsafeDict)).toThrow(
+      /Unsafe translation key/
+    );
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Malformed dictionaries do not partially mutate existing dictionaries
+    expect(() =>
+      i18n.addMessages("en", { valid: "ok", bad: 42 } as unknown as Record<
+        string,
+        string
+      >)
+    ).toThrow(TypeError);
+    expect(i18n.hasKey("valid", "en")).toBe(false);
+    expect(i18n.t("hello")).toBe("Hello");
+
+    // Normalization across setLocale, addMessages, hasKey, and t()
+    i18n.addMessages("  fr  ", { hello: "Bonjour" });
+    expect(i18n.getLocales()).toEqual(["en", "fr"]);
+    expect(i18n.hasKey("hello", "  fr  ")).toBe(true);
+    expect(i18n.t("hello", undefined, { locale: "  fr  " })).toBe("Bonjour");
+    i18n.setLocale("  fr  ");
+    expect(i18n.getLocale()).toBe("fr");
+  });
+
+  it("isolates dictionary mutations, handles interpolation edge cases, suppresses duplicate notifications, and validates keys", () => {
+    const sourceMessages = {
+      en: {
+        nested: { label: "Label" },
+        greet: "Hello {{name}}, count={count}, active={active}, missing={{missing}}",
+        price: "Total: {{amount}}"
+      }
+    };
+    const i18n = createI18n({ locale: "en", messages: sourceMessages });
+
+    // Mutating caller-owned objects after init/addMessages/setMessages does not mutate i18n state
+    sourceMessages.en.nested.label = "Mutated";
+    expect(i18n.t("nested.label")).toBe("Label");
+
+    const added = { group: { item: "Original" } };
+    i18n.addMessages("en", added);
+    added.group.item = "Mutated";
+    expect(i18n.t("group.item")).toBe("Original");
+
+    const replaced = { title: "Initial" };
+    i18n.setMessages("es", replaced);
+    replaced.title = "Mutated";
+    expect(i18n.t("title", undefined, { locale: "es" })).toBe("Initial");
+
+    // Key pointing to nested dictionary object returns key/defaultValue, never "[object Object]"
+    expect(i18n.hasKey("nested")).toBe(false);
+    expect(i18n.t("nested")).toBe("nested");
+    expect(i18n.t("nested", undefined, { defaultValue: "Fallback" })).toBe(
+      "Fallback"
+    );
+
+    // Invalid translation key types throw TypeError cleanly
+    expect(() => i18n.t(null as unknown as string)).toThrow(
+      /Translation key must be a string/
+    );
+    expect(() => i18n.hasKey(123 as unknown as string)).toThrow(
+      /Translation key must be a string/
+    );
+
+    // Interpolation: falsy 0/false, missing/null/undefined placeholders, and $&/$$/$100 literal values
+    expect(
+      i18n.t("greet", {
+        name: undefined as unknown as string,
+        count: 0,
+        active: false
+      })
+    ).toBe("Hello {{name}}, count=0, active=false, missing={{missing}}");
+
+    expect(
+      i18n.t("greet", {
+        name: null as unknown as string,
+        count: 0,
+        active: false
+      })
+    ).toBe("Hello {{name}}, count=0, active=false, missing={{missing}}");
+
+    expect(i18n.t("price", { amount: "$& $$ $100" })).toBe(
+      "Total: $& $$ $100"
+    );
+
+    // Duplicate locale notification suppression (including whitespace variants)
+    const listener = vi.fn();
+    i18n.subscribe(listener);
+    i18n.setLocale("en");
+    i18n.setLocale("  en  ");
+    expect(listener).not.toHaveBeenCalled();
+
+    i18n.setLocale("  es  ");
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith("es", "en");
+    i18n.setLocale("es");
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
 });

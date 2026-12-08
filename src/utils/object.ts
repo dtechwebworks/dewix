@@ -1,4 +1,4 @@
-import { isPlainObject } from "./type-guards.js";
+import { isObject, isPlainObject } from "./type-guards.js";
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -20,7 +20,9 @@ export function deepClone<T>(value: T, seen = new WeakMap<object, unknown>()): T
   }
 
   if (value instanceof RegExp) {
-    return new RegExp(value.source, value.flags) as T;
+    const cloned = new RegExp(value.source, value.flags);
+    cloned.lastIndex = value.lastIndex;
+    return cloned as T;
   }
 
   if (value instanceof Map) {
@@ -76,6 +78,58 @@ export type DeepPartial<T> = {
         : T[K];
 };
 
+function mergePlainObject(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+  pairCache: WeakMap<object, WeakMap<object, Record<string, unknown>>>
+): Record<string, unknown> {
+  let bySource = pairCache.get(target);
+  if (!bySource) {
+    bySource = new WeakMap<object, Record<string, unknown>>();
+    pairCache.set(target, bySource);
+  }
+  const cached = bySource.get(source);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const merged: Record<string, unknown> = {};
+  bySource.set(source, merged);
+
+  for (const key of Object.keys(target)) {
+    if (UNSAFE_KEYS.has(key)) {
+      continue;
+    }
+    const sourceHasPlainOverride =
+      Object.prototype.hasOwnProperty.call(source, key) &&
+      isPlainObject(target[key]) &&
+      isPlainObject(source[key]);
+    if (!sourceHasPlainOverride) {
+      merged[key] = deepClone(target[key]);
+    }
+  }
+
+  for (const key of Object.keys(source)) {
+    if (UNSAFE_KEYS.has(key)) {
+      continue;
+    }
+    const sourceVal = source[key];
+    if (sourceVal === undefined) {
+      continue;
+    }
+    const targetVal = Object.prototype.hasOwnProperty.call(target, key)
+      ? target[key]
+      : undefined;
+    if (isPlainObject(targetVal) && isPlainObject(sourceVal)) {
+      merged[key] = mergePlainObject(targetVal, sourceVal, pairCache);
+    } else {
+      merged[key] = deepClone(sourceVal);
+    }
+  }
+
+  return merged;
+}
+
 /**
  * Immutably deep-merges one or more partial source objects into a base object.
  * Plain objects are merged recursively; arrays and primitives are replaced.
@@ -84,27 +138,24 @@ export function deepMerge<T extends Record<string, unknown>>(
   target: T,
   ...sources: Array<DeepPartial<T> | Record<string, unknown> | undefined>
 ): T {
-  const result = deepClone(target) as Record<string, unknown>;
+  if (!isPlainObject(target as unknown)) {
+    throw new TypeError("deepMerge target must be a plain object");
+  }
+
+  let result = deepClone(target) as Record<string, unknown>;
 
   for (const source of sources) {
-    if (!isPlainObject(source)) {
+    if (source === undefined) {
       continue;
     }
-    for (const key of Object.keys(source)) {
-      if (UNSAFE_KEYS.has(key)) {
-        continue;
-      }
-      const sourceVal = source[key];
-      if (sourceVal === undefined) {
-        continue;
-      }
-      const targetVal = result[key];
-      if (isPlainObject(targetVal) && isPlainObject(sourceVal)) {
-        result[key] = deepMerge(targetVal, sourceVal);
-      } else {
-        result[key] = deepClone(sourceVal);
-      }
+    if (!isPlainObject(source as unknown)) {
+      throw new TypeError("deepMerge sources must be plain objects");
     }
+    result = mergePlainObject(
+      result,
+      source,
+      new WeakMap<object, WeakMap<object, Record<string, unknown>>>()
+    );
   }
 
   return result as T;
@@ -117,8 +168,17 @@ export function pick<T extends Record<string, unknown>, K extends keyof T>(
   obj: T,
   keys: readonly K[]
 ): Pick<T, K> {
+  if (!isObject(obj as unknown)) {
+    throw new TypeError("pick target must be a non-null object");
+  }
+  if (!Array.isArray(keys as unknown)) {
+    throw new TypeError("pick keys must be an array");
+  }
   const result = {} as Pick<T, K>;
   for (const key of keys) {
+    if (UNSAFE_KEYS.has(key as unknown as string)) {
+      continue;
+    }
     if (Object.prototype.hasOwnProperty.call(obj, key)) {
       result[key] = obj[key];
     }
@@ -133,9 +193,18 @@ export function omit<T extends Record<string, unknown>, K extends keyof T>(
   obj: T,
   keys: readonly K[]
 ): Omit<T, K> {
+  if (!isObject(obj as unknown)) {
+    throw new TypeError("omit target must be a non-null object");
+  }
+  if (!Array.isArray(keys as unknown)) {
+    throw new TypeError("omit keys must be an array");
+  }
   const excluded = new Set<keyof T>(keys);
   const result = {} as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
+    if (UNSAFE_KEYS.has(key)) {
+      continue;
+    }
     if (!excluded.has(key as K)) {
       result[key] = obj[key];
     }
@@ -177,8 +246,17 @@ export function mapValues<T, R>(
   obj: Record<string, T>,
   mapper: (value: T, key: string) => R
 ): Record<string, R> {
+  if (!isObject(obj as unknown)) {
+    throw new TypeError("mapValues target must be a non-null object");
+  }
+  if (typeof mapper !== "function") {
+    throw new TypeError("mapValues mapper must be a function");
+  }
   const result: Record<string, R> = {};
   for (const key of Object.keys(obj)) {
+    if (UNSAFE_KEYS.has(key)) {
+      continue;
+    }
     result[key] = mapper(obj[key] as T, key);
   }
   return result;
